@@ -1,3 +1,5 @@
+import type { TeamSnapshot } from './teamSettings';
+
 export type ClarificationAnswer = { question: string; answer: string; options: string[] };
 export type InitialQuestionDetail = { reason: string; affected_modules: string[] };
 
@@ -27,6 +29,7 @@ export type UserInteraction = {
   interaction_type: UserInteractionType;
   content: string;
   target_role?: string;
+  target_agent_id?: string;
   target_topic_id?: string;
   target_message_seq?: number;
   target_draft_id?: string;
@@ -232,6 +235,7 @@ export type ActivityAttempt = {
 export type ActivityPage = { items: ActivityAttempt[]; next_cursor: number | null };
 
 export type Session = {
+  team_snapshot?: TeamSnapshot | null;
   directed_tasks?: DirectedTask[];
   directed_roles?: DirectedRole[];
   export_url?: string | null;
@@ -301,7 +305,7 @@ export class ApiError extends Error {
 
 export const discussionPath = (id: string) => `/discussions/${encodeURIComponent(id)}`;
 
-export async function api<T>(path: string, body?: object, key?: string, signal?: AbortSignal, method?: 'DELETE'): Promise<T> {
+export async function api<T>(path: string, body?: object, key?: string, signal?: AbortSignal, method?: 'DELETE' | 'PUT'): Promise<T> {
   const timeout = AbortSignal.timeout(10000);
   const response = await fetch(`/api/v1${path}`, {
     method: method ?? (body === undefined ? 'GET' : 'POST'),

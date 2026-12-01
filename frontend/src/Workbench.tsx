@@ -10,7 +10,10 @@ import { ChallengeIssues, useChallengeIssues } from './ChallengeIssues';
 import { ClarificationRecord } from './ClarificationRecord';
 import { legacyClarificationAnswers, legacyClarificationQuestions } from './clarificationReading';
 import { DiscussionSidebar } from './DiscussionSidebar';
-import { DiscussionAvatar } from './DiscussionAvatar';
+import { TeamChoice, TeamSettings } from './TeamSettingsDialog';
+import { ProfilePreview } from './ProfileEditor';
+import { frozenNames, isProjectId, rememberProject, restoreProject } from './teamSettings';
+import { DiscussionAvatar, FrozenRoster } from './DiscussionAvatar';
 import { SidebarIcon } from './SidebarIcon';
 import { agentTeam, sessionTitle, teamStatuses } from './sidebarModel';
 import { ReviewConclusion, ReviewFindings } from './ReviewFindings';
@@ -43,7 +46,7 @@ const agentPhaseLabels: Record<string, string> = {
   statements: '专业角色正在并行发言', challenge: '质疑者正在审视本轮发言', responses: '专业角色正在回应问题',
   stances: '专业角色正在独立比较方案', integration: '主持人正在整合讨论', drafting: '主持人正在撰写规格',
 };
-const roleLabels: Record<string, string> = {
+const defaultRoleLabels: Record<string, string> = {
   user: '你', host: '主持人', product: '产品经理', research: '用户研究员', architect: '技术架构师',
   designer: '用户体验设计师', business: '商业分析', challenger: '质疑者', recorder: '记录员', reviewer: '独立评审',
 };
@@ -95,7 +98,7 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : '无法连接讨论服务。';
 }
 
-function describeAgentDiagnostic(role: string, diagnostic: string) {
+function describeAgentDiagnostic(role: string, diagnostic: string, roleLabels: Record<string, string>) {
   if (diagnostic.includes('initial_outline')) return '主持人未能生成可用的初始设计框架。重试会根据当前需求重新开题。';
   if (diagnostic.startsWith('delivery preflight:')) return `稿件未通过导入预检，重试会修正规格。${diagnostic.replace('delivery preflight: ', '')}`;
   if (diagnostic.includes('scorecard')) return '方案评分未通过校验，重试会检查方案编号和五个评分维度。';
@@ -131,8 +134,16 @@ function discussionRoundStarts(messages: Message[]) {
 
 export function Workbench({ openDemo }: { openDemo: () => void }) {
   const [id, setId] = useState(() => readStorage(storageKey));
-  const [projectId, setProjectId] = useState(() => readStorage(projectKey) ?? crypto.randomUUID());
+  const [projectId, setProjectId] = useState(() => restoreProject(readStorage(projectKey), () => crypto.randomUUID()));
+  useEffect(() => rememberProject(projectId, project => saveStorage(projectKey, project)), [projectId]);
   const [session, setSession] = useState<Session | null>(null);
+  const project = (session?.project_id ?? projectId).trim();
+  const [teamTab, setTeamTab] = useState<'teams' | 'profiles' | 'snapshot' | null>(null);
+  const [teamRefresh, setTeamRefresh] = useState(0);
+  const [teamChoice, setTeamChoice] = useState({ project: '', revision: '' });
+  const chosenTeamRevision = teamChoice.project === project ? teamChoice.revision : '';
+  const roster = useMemo(() => new Map(session?.team_snapshot?.members.map(member => [member.instance_id, member])), [session?.team_snapshot]);
+  const roleLabels = useMemo(() => frozenNames(session?.team_snapshot, defaultRoleLabels), [session?.team_snapshot]);
   const [messages, setMessages] = useState<Message[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [taskSelection, setTaskSelection] = useState<{ role: string; task?: Task } | null>(null);
@@ -181,7 +192,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
   const rounds = useMemo(() => groupDiscussionMessages(messages).map(group => ({ ...group, entries: timelineEntries(group.messages) })), [messages]);
   const [expandedRounds, setExpandedRounds] = useState<Set<number>>(() => new Set());
   const messageAuthors = useMemo(() => new Map(messages.map(message =>
-    [message.seq, roleLabels[message.role] ?? message.role])), [messages]);
+    [message.seq, roleLabels[message.role] ?? message.role])), [messages, roleLabels]);
   const readChallengeIssue = useChallengeIssues(session?.id, session?.state_version);
   const taskResults = useMemo(() => new Map(messages.flatMap((message) => message.task_id ? [[message.task_id, message.seq] as const] : [])), [messages]);
   const roundStarts = useMemo(() => discussionRoundStarts(messages), [messages]);
@@ -465,7 +476,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
 
   function create() {
     const project = projectId.trim();
-    void write<Session>(`/projects/${encodeURIComponent(project)}/discussions`, { idea: idea.trim() }, (next) => {
+    void write<Session>(`/projects/${encodeURIComponent(project)}/discussions`, { idea: idea.trim(), ...(chosenTeamRevision ? { team_revision_id: chosenTeamRevision } : {}) }, (next) => {
       setSession(next);
       setId(next.id);
       setIdea('');
@@ -661,6 +672,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
   const selectedMember = session && taskSelection ? agentTeam(session).find(person => person.role === taskSelection.role) : undefined;
   const selectedDirected = selectedTask ? undefined : selectedMember?.directed;
   const selectedDirectedIsActive = selectedDirected && ['RUNNING', 'QUEUED', 'CANCELING'].includes(selectedDirected.execution_status);
+  const selectedConfig = roster.get(taskSelection?.role ?? '');
   const selectedPerson = selectedTask ? session?.participants.find(person => person.role === taskSelection?.role) : selectedMember;
   const relatedMessages = taskSelection ? messages.filter(message => selectedTask
     ? message.task_id === selectedTask.task_id || selectedTask.message_seqs?.includes(message.seq)
@@ -691,9 +703,10 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
   const optionalRole = interactionMode === 'request_second_opinion';
   const compares = interactionMode === 'compare_options';
   const changingRequirements = interactionMode === 'requirement_change';
-  const directedRoles = session?.directed_roles ?? [];
+  const directedRoles = (session?.directed_roles ?? []).map(role => roster.has(role.role)
+    ? { ...role, name: roleLabels[role.role] } : role);
   const referencedMessage = messages.find((message) => message.seq === reply);
-  const participantIds = new Set(session?.participants.map((person) => person.role));
+  const participantIds = new Set(session?.team_snapshot?.members.map(member => member.instance_id) ?? session?.participants.map((person) => person.role));
   const allowedRoles = selectableRoles(directedRoles, participantIds, analysisRole, optionalRole, referencedMessage?.role);
   const selectedRole = allowedRoles.find((role) => role.role === analysisRole);
   const directedById = new Map(session?.directed_tasks?.map((task) => [task.interaction_id, task]));
@@ -943,9 +956,10 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
     saveStorage(themeKey, next);
   }
 
-  return <IssueLinkContext.Provider value={setSelectedIssue}><div className="shell workbench-shell" data-workbench-theme={theme}>
+  return <FrozenRoster.Provider value={roster}><IssueLinkContext.Provider value={setSelectedIssue}><div className="shell workbench-shell" data-workbench-theme={theme}>
     <div className={`workspace live-workspace${specCollapsed ? ' spec-collapsed' : ''}`}>
       <DiscussionSidebar activeId={id} session={session} statusLabels={statusLabels} roleLabels={roleLabels} busy={busy}
+        onManage={isProjectId(project) ? () => setTeamTab(session?.team_snapshot ? 'snapshot' : 'teams') : undefined}
         draftName={draftName}
         settings={<ComposerMenu label="设置" className="sidebar-settings-button"
           trigger={<><SidebarIcon kind="settings" /><span>设置</span></>}
@@ -1172,6 +1186,8 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
             })}</MessageReferenceContext.Provider> : <form className="welcome live-form" onSubmit={(event) => { event.preventDefault(); create(); }}>
               <h2>你想做什么产品？</h2>
               <label>项目想法<textarea ref={projectIdeaField} required maxLength={4000} rows={4} placeholder="例如：做一个内部会议室预约工具，首版支持查空闲和预约。" value={idea} onChange={(event) => setIdea(event.target.value)} /></label>
+              <TeamChoice key={project} project={project} revisionId={chosenTeamRevision} refreshed={teamRefresh}
+                choose={revision => setTeamChoice({ project, revision })} manage={() => setTeamTab('teams')} />
               <details className="project-settings"><summary>项目设置</summary><label>项目 ID（UUID）<input value={projectId} onChange={(event) => setProjectId(event.target.value)} /></label></details>
               <p className="model-disclosure">真实模型模式会将项目输入和任务所需的讨论内容发送给 DeepSeek。请勿填写密钥或未经授权的客户资料。</p>
               <button className="primary" disabled={busy || !idea.trim() || !projectId.trim()}>创建讨论</button>
@@ -1190,7 +1206,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
                 <h2 id="next-step-title" role="status">{nextStep}</h2>
                 {failedAgent?.error_code === 'AGENT_NO_PROGRESS' && <p>这次执行没有推进待处理任务，已停止自动重复调用。</p>}
                 {failedAgent?.error_code === 'PROVIDER_CONFIG' && <p>请检查后端的 DeepSeek 密钥和模型名配置。</p>}
-                {failedAgent?.diagnostic && <p>{describeAgentDiagnostic(failedAgent.role, failedAgent.diagnostic)}</p>}
+                {failedAgent?.diagnostic && <p>{describeAgentDiagnostic(failedAgent.role, failedAgent.diagnostic, roleLabels)}</p>}
                 {session.waiting_for === 'role_results' && !paused && !autoExchange && <p>收到角色结果后，会显示在讨论中。</p>}
               </div></div>
               {!paused && agentsEnabled && (waitingForAgenda || autoExchange) && !agentRunning && <button disabled={busy} onClick={() => act('run_agents')}>{failedAgent ? '重试 Agent' : '继续执行 Agent'}</button>}
@@ -1241,7 +1257,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
             const interaction: UserInteraction = {
               interaction_type: interactionMode, content: text.trim(), expected_input_version: session.input_version,
               ...(!changingRequirements && reply !== null ? { target_message_seq: reply } : {}),
-              ...((needsRole || optionalRole) && selectedRole ? { target_role: selectedRole.role } : {}),
+              ...((needsRole || optionalRole) && selectedRole ? (session.team_snapshot ? { target_agent_id: selectedRole.role } : { target_role: selectedRole.role }) : {}),
               ...(isDirected && directedContext.issue.trim() ? { issue_id: directedContext.issue.trim() } : {}),
               ...(isDirected && directedContext.item.trim() ? { draft_item_id: directedContext.item.trim() } : {}),
               ...(!changingRequirements && directedContext.topic ? { target_topic_id: directedContext.topic } : {}),
@@ -1367,6 +1383,11 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
         collectRevision={canConfirm || canReopen ? collectRevision : undefined} revisionLength={revisionText.length}
         requestChanges={canConfirm || canReopen ? openRevision : undefined} />
     </div>
+    {teamTab && <TeamSettings key={project} project={project} snapshot={session?.team_snapshot} initialTab={teamTab}
+      close={() => setTeamTab(null)} changed={team => {
+        setTeamRefresh(value => value + 1);
+        if (team && !session) setTeamChoice({ project, revision: team.team_revision_id });
+      }} />}
     {session && taskSelection && <dialog className="task-dialog role-detail" ref={taskDialog} aria-labelledby="task-dialog-title"
       onClose={() => {
         setTaskSelection(null);
@@ -1377,10 +1398,12 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
       <header className="task-dialog-header">
         <span className="role-detail-icon"><SidebarIcon kind="team" /></span>
         <div><h2 id="task-dialog-title">{directedRoles.find(role => role.role === taskSelection.role)?.name ?? roleLabels[taskSelection.role] ?? taskSelection.role}</h2>
-          <p>{directedRoles.find(role => role.role === taskSelection.role)?.description ?? roleDuties[taskSelection.role]}</p></div>
+          <p>{selectedConfig?.description || directedRoles.find(role => role.role === taskSelection.role)?.description || roleDuties[selectedConfig?.role ?? taskSelection.role]}</p></div>
         <button type="button" autoFocus className="quiet-control" aria-label="关闭角色详情" title="关闭角色详情"
           onClick={() => taskDialog.current?.close()}><SidebarIcon kind="close" /></button>
       </header>
+      {selectedConfig && <details><summary>本次讨论角色配置{selectedConfig.profile_revision ? ` · v${selectedConfig.profile_revision}` : ''}</summary>
+        <ProfilePreview profile={selectedConfig} /></details>}
       <dl className="task-metadata">
         {selectedPerson && <div><dt>角色状态</dt><dd>{teamStatuses[selectedPerson.status]?.label ?? participantLabels[selectedPerson.status] ?? selectedPerson.status}</dd></div>}
         {(selectedTask || selectedDirected) && <div><dt>{selectedTask || selectedDirectedIsActive ? '当前任务' : '最近专项'}</dt><dd>{selectedTask
@@ -1389,7 +1412,7 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
         {roleUsage?.role === taskSelection.role && roleUsage.sessionId === session.id &&
           <div><dt>已统计 Token</dt><dd>{roleUsage.tokens.toLocaleString('zh-CN')} · 本会话 {roleUsage.observed}/{roleUsage.calls} 次模型调用有记录</dd></div>}
         {selectedPerson?.error_code && <div><dt>失败原因</dt><dd>{selectedPerson.diagnostic
-          ? describeAgentDiagnostic(taskSelection.role, selectedPerson.diagnostic) : roleFailureLabels[selectedPerson.error_code] ?? selectedPerson.error_code}</dd></div>}
+          ? describeAgentDiagnostic(taskSelection.role, selectedPerson.diagnostic, roleLabels) : roleFailureLabels[selectedPerson.error_code] ?? selectedPerson.error_code}</dd></div>}
       </dl>
       {directedRoles.some(role => role.role === taskSelection.role) && !terminal && !paused && <button type="button" className="role-detail-ask"
         disabled={busy} onClick={() => {
@@ -1421,5 +1444,5 @@ export function Workbench({ openDemo }: { openDemo: () => void }) {
       issueId={selectedIssue} related={[...new Set(messages.filter((message) => message.issue_ids?.includes(selectedIssue))
         .flatMap((message) => [message.seq, ...message.source_seqs]))]}
       locate={locate} label={sourceLabel} onClose={() => setSelectedIssue(null)} />}
-  </div></IssueLinkContext.Provider>;
+  </div></IssueLinkContext.Provider></FrozenRoster.Provider>;
 }

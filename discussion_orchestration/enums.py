@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 
@@ -22,6 +23,16 @@ class Role(str, Enum):
     CHALLENGER = "challenger"
     RECORDER = "recorder"
     REVIEWER = "reviewer"
+
+    @classmethod
+    def _missing_(cls, value):
+        # 实例 ID 由服务器生成。把它保留在任务和消息中，权限由会话快照校验。
+        if not isinstance(value, str) or not re.fullmatch(r"agent_[0-9a-f]{32}", value):
+            return None
+        member = str.__new__(cls, value)
+        member._name_ = value
+        member._value_ = value
+        return member
 
 
 #: 首轮并行发言的专业角色。

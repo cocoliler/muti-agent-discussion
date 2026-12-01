@@ -1,0 +1,28 @@
+.team-choice { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 12px; }
+.team-choice label { flex: 1 1 150px; }
+.team-choice small { flex-basis: 100%; color: var(--muted); }
+.team-settings.task-dialog { width: min(660px, calc(100vw - 24px)); padding: clamp(16px, 3vw, 26px); overflow: auto; }
+.team-settings header, .settings-list-heading, .settings-actions, .team-settings nav { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.team-settings header, .settings-list-heading { justify-content: space-between; }
+.team-settings nav { margin: 15px 0; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.team-settings button[aria-pressed=true] { color: var(--accent); background: var(--accent-surface); border-color: var(--accent-border); }
+.team-settings ul { list-style: none; padding: 0; }
+.team-settings .settings-item { padding: 12px 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); }
+.settings-item strong, .settings-item small { display: block; overflow-wrap: anywhere; }
+.settings-item small, .team-settings p { color: var(--muted); }
+.team-settings details, .team-settings form { margin: 10px 0; }
+.team-settings fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 12px; }
+.team-settings label, .team-choice label { display: grid; gap: 4px; }
+.team-settings .settings-check, .team-settings .system-style { display: flex; gap: 10px; align-items: center; }
+.team-settings input[type=checkbox] { width: auto; flex: 0 0 auto; }
+.team-settings label > :where(input:not([type=checkbox]),textarea,select), .team-choice select { width: 100%; }
+.team-settings .system-style select { width: auto; }
+.settings-member { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.profile-preview { margin: 10px 0; }
+.profile-preview div { display: grid; grid-template-columns: 5em minmax(0,1fr); gap: 8px; margin: 6px 0; }
+.profile-preview dt { color: var(--muted); }
+.profile-preview dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.team-settings [role=alert] { color: var(--danger, #c64d46); }
+.team-settings :is(select,input:not([type=checkbox]),textarea), .team-choice select { color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font: inherit; }
+.team-settings textarea { resize: vertical; }
+@media (max-width: 560px) { .team-settings .settings-item { align-items: start; flex-direction: column; } }

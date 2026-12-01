@@ -180,3 +180,20 @@ CREATE TABLE IF NOT EXISTS spec_handoff_versions (
   content_json  TEXT,
   PRIMARY KEY (session_id, draft_id)
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS agent_profile_revisions (
+  project_id TEXT NOT NULL,
+  definition_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  profile TEXT NOT NULL,
+  PRIMARY KEY (project_id, definition_id, revision)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS agent_team_revisions (
+  project_id TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  team_revision_id TEXT NOT NULL UNIQUE,
+  snapshot TEXT NOT NULL,
+  PRIMARY KEY (project_id, team_id, revision)
+) WITHOUT ROWID;

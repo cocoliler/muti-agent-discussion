@@ -32,6 +32,7 @@ from .application import DiscussionService
 from .agent_execution import AgentExecution
 from .errors import ApiError, error_body
 from .repository import DiscussionRepository, StorageBusy, VersionConflict
+from .team_routes import install_team_routes
 from .schemas import (
     ActionRequest,
     ActivityPage,
@@ -75,6 +76,11 @@ def get_service() -> DiscussionService:
 
 def _canonical_hash(payload: BaseModel, **legacy_fields: Any) -> str:
     fields = {**payload.model_dump(mode="json"), **legacy_fields}
+    # 新增的可选字段缺省时，沿用历史请求的幂等摘要。
+    if isinstance(payload, CreateDiscussionRequest) and payload.team_revision_id is None:
+        fields.pop("team_revision_id")
+    if isinstance(payload, UserInteraction) and payload.target_agent_id is None:
+        fields.pop("target_agent_id")
     raw = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -174,6 +180,7 @@ def create_router(
 
     router = APIRouter(prefix="/api/v1", tags=["discussions"], lifespan=lifespan)
     service_dep = Depends(configured_service)
+    install_team_routes(router, service_dep, _require_key, _canonical_hash)
 
     def export_url(sid: str, draft_id: str | None = None) -> str | None:
         if not with_export:
@@ -200,6 +207,7 @@ def create_router(
         status, payload = service.create(
             pid,
             body.idea,
+            team_revision_id=body.team_revision_id,
             idempotency_key=key,
             # Preserve idempotency keys recorded by the previous create schema.
             request_hash=_canonical_hash(body, limits=None),

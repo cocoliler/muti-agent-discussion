@@ -31,7 +31,11 @@ class Evidence(DraftModel):
 class DraftItem(Evidence):
     id: Identifier
     text: Text
-    status: ContentStatus
+    status: ContentStatus = "proposed"
+
+
+class Risk(DraftItem):
+    status: ContentStatus = "open"
 
 
 class Assumption(DraftItem):
@@ -103,7 +107,7 @@ class WorkingDraftContent(DraftModel):
     constraints: tuple[HardConstraint, ...] = ()
     suggestions: tuple[Suggestion, ...] = ()
     assumptions: tuple[Assumption, ...] = ()
-    risks: tuple[DraftItem, ...] = ()
+    risks: tuple[Risk, ...] = ()
     open_questions: tuple[ClarificationQuestion, ...] = ()
     custom_sections: dict[Identifier, Text | tuple[Text, ...]] = Field(default_factory=dict)
 

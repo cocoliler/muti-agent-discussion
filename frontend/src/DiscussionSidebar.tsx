@@ -25,7 +25,7 @@ function visibleControl(control: HTMLElement) {
 }
 
 export function DiscussionSidebar({ activeId, activeDiscussion, draftName, session, roleLabels, statusLabels, busy,
-  onOpen, onNew, onDelete, onAgent, settings, children }: {
+  onOpen, onNew, onDelete, onAgent, onManage, settings, children }: {
   activeId: string | null;
   activeDiscussion?: LocalDiscussion;
   draftName?: string;
@@ -37,6 +37,7 @@ export function DiscussionSidebar({ activeId, activeDiscussion, draftName, sessi
   onNew: () => void;
   onDelete: (discussion: LocalDiscussion) => Promise<void>;
   onAgent: (role: string) => void;
+  onManage?: () => void;
   settings: ReactNode;
   children?: ReactNode;
 }) {
@@ -146,10 +147,14 @@ export function DiscussionSidebar({ activeId, activeDiscussion, draftName, sessi
           <summary><span><SidebarIcon kind="chevron" />协作团队</span>
             {showCount && <small title="本栏展示的当前角色任务，已完成或已发言计入完成">{complete}/{members.length} 已完成</small>}
           </summary>
+          {onManage && <button type="button" aria-haspopup="dialog" onClick={() => {
+            if (mobileOpen) dismissMobile(false);
+            onManage();
+          }}>{session?.team_snapshot ? '查看团队配置' : '管理角色与团队'}</button>}
           {session && ((session.status === 'clarifying' && session.waiting_for === 'user_input') || session.status === 'awaiting_confirmation')
             && <p className="sidebar-team-note"><SidebarIcon kind="pause" />{session.status === 'clarifying' ? '等待用户补充' : '等待用户审阅'}</p>}
           {members.length ? <ul aria-label="当前协作角色">{members.map(member => {
-            const name = session?.directed_roles?.find(role => role.role === member.role)?.name ?? roleLabels[member.role] ?? member.role;
+            const name = roleLabels[member.role] ?? session?.directed_roles?.find(role => role.role === member.role)?.name ?? member.role;
             const status = teamStatuses[member.status];
             return <li key={member.role}>
               <button type="button" className="sidebar-agent" aria-haspopup="dialog" aria-label={`查看${name}详情`} aria-description={status?.label} onClick={() => {

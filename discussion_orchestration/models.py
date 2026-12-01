@@ -7,10 +7,11 @@ DraftRevision / ReviewResult 等持久化记录。
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 from .enums import (
+    NAMABLE_ROLES,
     PROFESSIONAL_ROLES,
     DivergenceKind,
     ScoreDimension,
@@ -39,6 +40,10 @@ class Assumption:
     verification: str
 
 
+# 省略字段时按当前会话补齐；显式提供的角色子集保留原样。
+_DEFAULT_AGENDA_ROLES = tuple(role for role in PROFESSIONAL_ROLES)
+
+
 @dataclass(frozen=True)
 class AgendaItem:
     """一个议题及其派发范围。"""
@@ -46,10 +51,15 @@ class AgendaItem:
     topic_id: str
     title: str
     question: str
-    required_roles: tuple[Role, ...] = PROFESSIONAL_ROLES
-    role_scope: tuple[Role, ...] = PROFESSIONAL_ROLES
+    required_roles: tuple[Role, ...] = _DEFAULT_AGENDA_ROLES
+    role_scope: tuple[Role, ...] = _DEFAULT_AGENDA_ROLES
     assumptions: tuple[Assumption, ...] = ()
     draft_refs: tuple[str, ...] = ()
+
+    def bind_team(self, specialists: tuple[Role, ...]) -> AgendaItem:
+        scope = specialists if self.role_scope is _DEFAULT_AGENDA_ROLES else self.role_scope
+        required = scope if self.required_roles is _DEFAULT_AGENDA_ROLES else self.required_roles
+        return replace(self, role_scope=tuple(dict.fromkeys(scope)), required_roles=tuple(dict.fromkeys(required)))
 
 
 @dataclass(frozen=True)
@@ -450,6 +460,7 @@ class DiscussionSession:
     round_challenged: bool = False
     paused_from: SessionStatus | None = None
     paused_waiting_for: WaitingFor | None = None
+    team_snapshot: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ 查询
     @property
@@ -474,11 +485,61 @@ class DiscussionSession:
         except KeyError:
             return None
 
+    def member_profile(self, role: Role | str) -> dict[str, Any] | None:
+        if self.team_snapshot is None:
+            return None
+        return next((m for m in self.team_snapshot["members"] if m["instance_id"] == role), None)
+
+    def template_role(self, role: Role) -> Role:
+        member = self.member_profile(role)
+        return Role(member["role"]) if member else role
+
+    def member_name(self, role: Role | str) -> str:
+        member = self.member_profile(role)
+        if member is None:
+            return role.value if isinstance(role, Role) else role
+        name = member["name"]
+        matches = [m["instance_id"] for m in self.team_snapshot["members"] if m["name"] == name]
+        return f"{name}（{matches.index(role) + 1}）" if len(matches) > 1 else name
+
+    def specialist_roles(self) -> tuple[Role, ...]:
+        if self.team_snapshot is None:
+            return PROFESSIONAL_ROLES
+        return tuple(Role(m["instance_id"]) for m in self.team_snapshot["members"]
+                     if m["role"] in PROFESSIONAL_ROLES)
+
+    def callable_roles(self) -> frozenset[Role]:
+        return NAMABLE_ROLES if self.team_snapshot is None else frozenset(self.specialist_roles())
+
+    def resolve_member(self, identifier: str, *, by_template: bool = False) -> Role | None:
+        """精确实例或唯一模板；同模板多个专家时由调用方要求用户选择实例。"""
+        if self.team_snapshot is None:
+            return next((r for r in NAMABLE_ROLES if r == identifier), None)
+        members = self.team_snapshot["members"]
+        if not by_template and (member := self.member_profile(identifier)):
+            return Role(member["instance_id"])
+        matches = [m for m in members if m["role"] == identifier]
+        return Role(matches[0]["instance_id"]) if len(matches) == 1 else None
+
     def review_roles(self) -> tuple[Role, ...]:
         """评审可向各议题的专业角色派发整改，旧议题沿用存档中的名单。"""
         if self.agenda is None:
-            return PROFESSIONAL_ROLES
+            return self.specialist_roles()
         return tuple(dict.fromkeys(role for item in self.agenda.items for role in item.role_scope))
+
+    def revision_topic(self, role: Role, preferred: str | None = None,
+                       source_seqs: tuple[int, ...] = (), target_item: str | None = None) -> str | None:
+        """整改回到该成员有权参与的原议题；新发现从目标条目和引用证据定位。"""
+        eligible = {item.topic_id: item for item in self.agenda.items if role in item.role_scope} if self.agenda else {}
+        if preferred in eligible:
+            return preferred
+        for item in eligible.values():
+            if target_item in item.draft_refs:
+                return item.topic_id
+        cited = [m for m in reversed(self.messages) if m.seq in source_seqs and m.topic_id in eligible]
+        if cited:
+            return next((m.topic_id for m in cited if m.role == role), cited[0].topic_id)
+        return self.topic_id if self.topic_id in eligible else next(iter(eligible), self.topic_id)
 
     def open_issues(self, topic_id: str | None = None) -> tuple[Issue, ...]:
         return tuple(

@@ -1,3 +1,5 @@
+import { useContext } from 'react';
+import { FrozenRoster } from './DiscussionAvatar';
 import { requirementTarget } from './specDiff';
 import { DiscussionMessageText } from './DiscussionMessageText';
 import { messagePreview } from './messagePreview';
@@ -33,6 +35,7 @@ export function ReviewFindings({ findings, requirements, openRequirement, locate
   sourceLabel?: (seq: number) => string;
   detailed?: boolean;
 }) {
+  const roster = useContext(FrozenRoster);
   return <ol className="review-findings">{findings.map((finding, index) => {
     const target = finding.target_item;
     const id = requirements && (requirementTarget(target ?? '', requirements) ?? requirementTarget(finding.path ?? '', requirements));
@@ -57,7 +60,7 @@ export function ReviewFindings({ findings, requirements, openRequirement, locate
           {!!finding.source_seqs?.length && <div className="finding-sources">来源 {finding.source_seqs.map(seq => locate
             ? <button key={seq} onClick={() => locate(seq)}>{sourceLabel?.(seq) ?? `#${seq}`}</button> : <span key={seq}> #{seq}</span>)}</div>}
           {!!technical.length && <dl className="finding-fields">{([
-            ['目标', target], ['路径', finding.path], ['代码', finding.code], ['关联问题', finding.issue_id], ['负责角色', finding.responsible_role],
+            ['目标', target], ['路径', finding.path], ['代码', finding.code], ['关联问题', finding.issue_id], ['负责角色', roster.get(finding.responsible_role ?? '')?.name ?? finding.responsible_role],
           ] as const).filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}</dl>}
         </details> : null}
     </li>;

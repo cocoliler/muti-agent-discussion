@@ -249,7 +249,19 @@ def dump_session(session: Any) -> str:
 
 
 def load_session(raw: str) -> Any:
-    return loads(raw, _engine().DiscussionSession)
+    engine = _engine()
+    session = loads(raw, engine.DiscussionSession)
+    # 早期自定义团队的在途整改可能错误绑定在最后一个议题，保留原任务 ID 和重试记录。
+    if session.team_snapshot and session.agenda:
+        for key, task in session.tasks.items():
+            if task.kind != engine.TaskKind.RESPONSE or task.round_kind != engine.RoundKind.REVISION or not task.issue_ids:
+                continue
+            assigned = session.issues.get(task.issue_ids[0])
+            if assigned and assigned.assignee == task.role:
+                topic = session.revision_topic(task.role, assigned.topic_id, assigned.source_seqs)
+                if topic and topic != task.topic_id:
+                    session.tasks[key] = dataclasses.replace(task, topic_id=topic)
+    return session
 
 
 def dump_output(output: Any) -> str:

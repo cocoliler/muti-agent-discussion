@@ -109,9 +109,10 @@ def pending_suggestions(draft, messages, topic_id, round_no=None):
     )
 
 
-def build_review(draft, role, refs, pending=(), *, for_candidate=False, explicit=False):
+def build_review(draft, role, refs, pending=(), *, for_candidate=False, explicit=False, template_role=None):
     index = target_index(draft.content, strict=False)
     refs = tuple(ref for ref in refs if ref in index)
+    role = template_role or role
     sections = ROLE_SECTIONS.get(role, ())
     requested = {suggestion.target_id for suggestion, _ in pending}
     if for_candidate:

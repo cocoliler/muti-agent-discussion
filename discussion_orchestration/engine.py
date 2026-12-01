@@ -13,11 +13,11 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from typing import Mapping
 
 from .enums import (
-    NAMABLE_ROLES,
     DivergenceKind,
     HostAction,
     IssueStatus,
@@ -82,10 +82,10 @@ class DiscussionEngine:
 
     # ------------------------------------------------------------ 会话与用户
     def create_session(
-        self, *, session_id: str, project_id: str, idea: str
+        self, *, session_id: str, project_id: str, idea: str, team_snapshot: dict | None = None
     ) -> DiscussionSession:
         session = DiscussionSession(
-            session_id=session_id, project_id=project_id
+            session_id=session_id, project_id=project_id, team_snapshot=deepcopy(team_snapshot)
         )
         self._append(session, Role.USER, MessageKind.USER_INPUT, idea)
         return session
@@ -197,7 +197,10 @@ class DiscussionEngine:
             return self._reject(
                 session, ReasonCode.INVALID_STATUS, "只有在澄清阶段可以提交或重建议题"
             )
-        problems = validate_agenda(agenda)
+        specialists = session.specialist_roles()
+        if session.team_snapshot is not None:
+            agenda = replace(agenda, items=tuple(item.bind_team(specialists) for item in agenda.items))
+        problems = validate_agenda(agenda, specialists)
         if problems:
             return self._reject(session, ReasonCode.INVALID_AGENDA, "；".join(problems))
         if agenda.initial_outline is not None:
@@ -445,7 +448,7 @@ class DiscussionEngine:
             session,
             Role.HOST,
             MessageKind.DECISION,
-            reason or "点名回应：" + "，".join(role.value for role in assignments),
+            reason or "点名回应：" + "，".join(session.member_name(role) for role in assignments),
             issue_ids=tuple(iid for ids in assignments.values() for iid in ids),
         )
         return self._enter_phase(session, Phase.RESPONSES)
@@ -490,7 +493,7 @@ class DiscussionEngine:
             session,
             Role.HOST,
             MessageKind.DECISION,
-            reason or "开定向补充轮：" + "，".join(role.value for role in assignments),
+            reason or "开定向补充轮：" + "，".join(session.member_name(role) for role in assignments),
         ).seq
         return replace(decision, seq=seq)
 
@@ -552,9 +555,11 @@ class DiscussionEngine:
             if topic_id and (selected is None or (reference and reference.topic_id not in (None, topic_id))):
                 return self._reject(session, ReasonCode.INVALID_TOPIC, "指定议题无效或与引用消息不一致")
             item = selected or item
+        eligible = session.callable_roles()
         if question:
-            role = reference.role if reference and reference.role in NAMABLE_ROLES else Role.PRODUCT
-        if role not in NAMABLE_ROLES or not focus.strip():
+            fallback = session.resolve_member("product", by_template=True) or item.required_roles[0]
+            role = reference.role if reference and reference.role in eligible else fallback
+        if role not in eligible or not focus.strip():
             return self._reject(session, ReasonCode.CONTRACT_MISMATCH, "请指定专业角色和分析问题")
         frozen = session.current_draft
         working_id = self._working_draft_id(session)
@@ -1021,22 +1026,29 @@ class DiscussionEngine:
         if item is None:
             return _Dispatch(code=ReasonCode.INVALID_TOPIC)
         seqs = self._context_seqs(session)
-        specs: list[tuple[Role, TaskKind, tuple[str, ...]]] = []
+        specs: list[tuple[Role, TaskKind, tuple[str, ...], str]] = []
         if phase == Phase.STATEMENTS:
             for role in item.required_roles:
-                specs.append((role, TaskKind.STATEMENT, ()))
+                specs.append((role, TaskKind.STATEMENT, (), item.topic_id))
         elif phase == Phase.CHALLENGE:
             session.round_challenged = True
-            specs.append((Role.CHALLENGER, TaskKind.CHALLENGE, ()))
+            specs.append((Role.CHALLENGER, TaskKind.CHALLENGE, (), item.topic_id))
         elif phase == Phase.RESPONSES:
             for role, issue_ids in session.named_responses.items():
-                specs.append((role, TaskKind.RESPONSE, tuple(issue_ids)))
+                by_topic: dict[str, list[str]] = {}
+                for issue_id in issue_ids:
+                    topic_id = item.topic_id
+                    if session.round_kind == RoundKind.REVISION:
+                        issue = session.issues[issue_id]
+                        topic_id = session.revision_topic(role, issue.topic_id, issue.source_seqs) or topic_id
+                    by_topic.setdefault(topic_id, []).append(issue_id)
+                specs.extend((role, TaskKind.RESPONSE, tuple(ids), topic) for topic, ids in by_topic.items())
         elif phase == Phase.INTEGRATION:
-            specs.append((Role.HOST, TaskKind.INTEGRATION, ()))
+            specs.append((Role.HOST, TaskKind.INTEGRATION, (), item.topic_id))
         elif phase == Phase.DRAFTING:
-            specs.append((Role.HOST, TaskKind.DRAFT, ()))
+            specs.append((Role.HOST, TaskKind.DRAFT, (), item.topic_id))
         tasks: list[SpeakerTask] = []
-        for ordinal, (role, kind, issue_ids) in enumerate(specs):
+        for ordinal, (role, kind, issue_ids, topic_id) in enumerate(specs):
             task_id = (
                 f"{session.session_id}:r{session.round_no}:{phase.value}:"
                 f"{role.value}:{session.dispatch_units + ordinal}"
@@ -1050,7 +1062,7 @@ class DiscussionEngine:
                     phase=phase,
                     round_kind=session.round_kind or RoundKind.FIRST,
                     round_no=session.round_no,
-                    topic_id=item.topic_id,
+                    topic_id=topic_id,
                     snapshot_ref=session.snapshot_ref,
                     input_version=session.input_version,
                     message_seqs=seqs,
@@ -1621,28 +1633,22 @@ class DiscussionEngine:
     def _revision_assignments(
         self, session: DiscussionSession, review: ReviewResult
     ) -> dict[Role, tuple[str, ...]] | None:
-        responsible = [
-            finding
-            for finding in review.findings
-            if finding.responsible_role is not None
-            and finding.responsible_role in NAMABLE_ROLES
-        ]
-        if not responsible or len(responsible) != len(review.findings):
+        eligible = session.callable_roles()
+        if not review.findings or any(f.responsible_role not in eligible for f in review.findings):
             return None
-        topic_id = session.topic_id
-        if topic_id is None and session.agenda is not None:
-            topic_id = session.agenda.items[0].topic_id
+        draft = session.current_draft
+        requirements = {req["id"]: req.get("source_seqs", ()) for req in draft.content.get("requirements", ())
+                        if isinstance(req, Mapping) and "id" in req} if draft else {}
         grouped: dict[Role, list[str]] = {}
-        for finding in responsible:
+        for finding in review.findings:
             role = finding.responsible_role
-            if role is None or role not in NAMABLE_ROLES:
-                continue
             issue_id = finding_key(finding)
             existing = session.issues.get(issue_id)
             if existing is None:
+                sources = (*finding.source_seqs, *requirements.get(finding.target_item, ()))
                 session.issues[issue_id] = Issue(
                     issue_id=issue_id,
-                    topic_id=topic_id or "",
+                    topic_id=session.revision_topic(role, source_seqs=sources, target_item=finding.target_item) or "",
                     raised_by=Role.REVIEWER,
                     summary=finding.summary,
                     severity=finding.severity,

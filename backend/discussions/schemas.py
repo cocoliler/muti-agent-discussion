@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from discussion_orchestration.models import InitialOutline
 
@@ -36,6 +36,7 @@ class _Strict(BaseModel):
 
 
 class CreateDiscussionRequest(_Strict):
+    team_revision_id: str | None = Field(default=None, min_length=1, max_length=64)
     idea: str = Field(min_length=1, max_length=4000)
 
 
@@ -63,6 +64,13 @@ class UserInteraction(_Strict):
                               "focused_analysis", "compare_options", "request_second_opinion", "team_delegation"]
     content: str = Field(min_length=1, max_length=8000)
     target_role: str | None = Field(default=None, max_length=40)
+    target_agent_id: str | None = Field(default=None, min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def single_target(self):
+        if self.target_role is not None and self.target_agent_id is not None:
+            raise ValueError("请只指定一个成员实例或一个角色")
+        return self
     target_topic_id: str | None = Field(default=None, min_length=1, max_length=200)
     target_message_seq: int | None = Field(default=None, ge=1, strict=True)
     target_draft_id: str | None = Field(default=None, min_length=1, max_length=200)
@@ -327,6 +335,7 @@ class DraftMetricsView(_Strict):
 
 
 class SessionView(_Strict):
+    team_snapshot: dict[str, Any] | None = None
     export_url: str | None = None
     id: str
     project_id: str

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from backend.initial_drafts.collaboration import target_index
 from backend.initial_drafts.contracts import WorkingDraft
-from discussion_orchestration.enums import MessageKind, NAMABLE_ROLES, Phase, ReasonCode, Role, RoundKind, SessionStatus, TaskKind
+from discussion_orchestration.enums import MessageKind, Phase, ReasonCode, Role, RoundKind, SessionStatus, TaskKind
 from discussion_orchestration.models import DirectedTask, SpeakerTask
 from spec_handoff import DraftSpec
 
@@ -33,9 +33,13 @@ def role_choices(session, participants, tasks, enabled):
     for task in tasks:
         if task["execution_status"] in {"RUNNING", "CANCELING"}:
             states[task["target_role"]] = "running"
+    details = ROLE_DETAILS
+    if session.team_snapshot is not None:
+        details = {Role(member["instance_id"]): (session.member_name(member["instance_id"]), member.get("description", ""))
+                   for member in session.team_snapshot["members"] if member["role"] in ROLE_DETAILS}
     return [{"role": role.value, "name": name, "description": description,
              "status": "paused" if session.status == SessionStatus.PAUSED else states.get(role.value, "idle")}
-            for role, (name, description) in ROLE_DETAILS.items()]
+            for role, (name, description) in details.items()]
 
 
 def bound_draft(session, draft_id):
@@ -159,13 +163,23 @@ def enqueue(engine, session, request, interaction_id, attempts):
     kind = request.interaction_type
     if kind == "request_second_opinion" and reference is None:
         raise ApiError("VALIDATION_FAILED", "第二意见需要关联原发言", status=422)
-    eligible = NAMABLE_ROLES - ({reference.role} if kind == "request_second_opinion" and reference else set())
-    if request.target_role is not None:
-        if kind == "team_delegation" or request.target_role not in {role.value for role in eligible}:
-            raise ApiError("VALIDATION_FAILED", "指定角色不在本次可调用范围内", status=422)
-        role = Role(request.target_role)
+    eligible = session.callable_roles()
+    if kind == "request_second_opinion":
+        eligible = eligible - {reference.role}
+        if not eligible:
+            raise ApiError("VALIDATION_FAILED", "当前团队缺少可提供第二意见的其他专业成员", status=422)
+    instance_id = request.target_agent_id
+    if request.target_role is not None or instance_id is not None:
+        if kind == "team_delegation" or (instance_id is not None and request.target_role is not None):
+            raise ApiError("VALIDATION_FAILED", "请只使用一种点名方式；团队委派由系统选择成员", status=422)
+        if instance_id is not None:
+            role = next((candidate for candidate in eligible if candidate == instance_id), None)
+        else:
+            role = session.resolve_member(request.target_role, by_template=request.target_role in ROLE_DETAILS)
+        if role not in eligible:
+            raise ApiError("VALIDATION_FAILED", "请从当前团队选择一位明确且可调用的专业成员", status=422)
     elif kind in {"team_delegation", "request_second_opinion"}:
-        role = directed_role(eligible, request.content, issue, reference)
+        role = directed_role(eligible, request.content, issue, reference, session=session)
     else:
         raise ApiError("VALIDATION_FAILED", "请选择要联系的专业角色", status=422)
 

@@ -21,6 +21,7 @@ from typing import Any, Iterator, Mapping, Sequence
 from backend.roles.telemetry import USAGE_FIELDS, summarize_usage
 
 from .codec import dump_message_row, dump_session, encode, load_session
+from .team_catalog import assert_enabled
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -105,7 +106,7 @@ class DiscussionRepository:
             conn.close()
 
     @contextmanager
-    def _write(self) -> Iterator[sqlite3.Connection]:
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
         with self.connect() as conn:
             try:
                 conn.execute("BEGIN IMMEDIATE")
@@ -121,6 +122,8 @@ class DiscussionRepository:
                     conn.execute("COMMIT")
                 except sqlite3.OperationalError as exc:
                     raise StorageBusy(str(exc)) from exc
+
+    _write = write_transaction
 
     # ------------------------------------------------------------------ 迁移
 
@@ -176,6 +179,8 @@ class DiscussionRepository:
         now = utcnow()
         with self._write() as conn:
             self._assert_new_idempotency(conn, idempotency)
+            if snapshot := getattr(session, "team_snapshot", None):
+                assert_enabled(conn, session.project_id, snapshot)
             conn.execute(
                 """
                 INSERT INTO discussion_sessions

@@ -1,3 +1,8 @@
+import { createContext, useContext } from 'react';
+import type { TeamMember } from './teamSettings';
+
+export const FrozenRoster = createContext<ReadonlyMap<string, TeamMember>>(new Map());
+
 const rolePaths: Record<string, string> = {
   host: 'M4 4h16v6H4zM12 10v5m-6 0h12M6 15v5m12-5v5',
   product: 'M8 5H5v16h14V5h-3M8 3h8v4H8zM9 11h6m-6 4h6',
@@ -9,8 +14,9 @@ const rolePaths: Record<string, string> = {
 };
 
 export function DiscussionAvatar({ role }: { role: string }) {
-  const icon = Object.hasOwn(rolePaths, role) ? rolePaths[role] : 'M5 5h14v11H9l-4 4zM8 9h8m-8 3h5';
-  return <span className="discussion-avatar" data-role={role} aria-hidden="true">
+  const template = useContext(FrozenRoster).get(role)?.role ?? role;
+  const icon = Object.hasOwn(rolePaths, template) ? rolePaths[template] : 'M5 5h14v11H9l-4 4zM8 9h8m-8 3h5';
+  return <span className="discussion-avatar" data-role={template} aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
       <path d={icon} />
     </svg>

@@ -5,6 +5,7 @@ import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Message } from './discussions';
 import type { DisplayMode } from './discussionTimeline';
+import { FrozenRoster } from './DiscussionAvatar';
 import { messagePreview } from './messagePreview';
 
 type OpenIssue = (id: string) => void;
@@ -33,7 +34,7 @@ const roleNames = {
   research: '用户研究员', business: '商业分析',
 } as const;
 
-const referencesPattern = /(?<![\w"'./-])(I-\d+-\d+-\d+|#\d+|seq[ \t]+\d+(?:[ \t]+(?:host|architect|product|designer|critic|challenger|reviewer|scribe|research|business)\b)?|[A-Za-z][A-Za-z0-9_]*-\d+|initial_outline|business_flow|core_modules|supplemental_text|acceptance_criteria|delivery_requirements|confirmed_assumptions|host|architect|product|designer|critic|challenger|reviewer|scribe|research|business)(?![\w"'/-])/g;
+const referencesPattern = /(?<![\w"'./-])(agent_[a-f0-9]{32}|I-\d+-\d+-\d+|#\d+|seq[ \t]+\d+(?:[ \t]+(?:host|architect|product|designer|critic|challenger|reviewer|scribe|research|business)\b)?|[A-Za-z][A-Za-z0-9_]*-\d+|initial_outline|business_flow|core_modules|supplemental_text|acceptance_criteria|delivery_requirements|confirmed_assumptions|host|architect|product|designer|critic|challenger|reviewer|scribe|research|business)(?![\w"'/-])/g;
 
 export function MessageLink({ seq, original }: { seq: number; original?: string }) {
   const refs = useContext(MessageReferenceContext);
@@ -46,6 +47,7 @@ function References({ children }: { children: ReactNode }) {
   const issue = useContext(IssueLinkContext);
   const refs = useContext(MessageReferenceContext);
   const agentProse = useContext(AgentProse);
+  const roster = useContext(FrozenRoster);
   const parts = Array.isArray(children) ? children : [children];
   return <>{parts.map((child, index) => <Fragment key={index}>{typeof child === 'string' && !/^\s*[{\[]/.test(child) ?
     child.split(referencesPattern).map((part, i) => {
@@ -54,6 +56,8 @@ function References({ children }: { children: ReactNode }) {
       if (refs?.messages.has(seq)) return <MessageLink key={i} seq={seq} original={part} />;
       if (agentProse && Object.hasOwn(fieldLabels, part)) return <abbr key={i} title={part}>
         {fieldLabels[part as keyof typeof fieldLabels]}</abbr>;
+      const member = agentProse && roster.get(part);
+      if (member) return <abbr key={i} title={part}>{member.name}</abbr>;
       if (agentProse && /\p{Script=Han}/u.test(child) && Object.hasOwn(roleNames, part)) {
         return <abbr key={i} title={part}>{roleNames[part as keyof typeof roleNames]}</abbr>;
       }

@@ -10,7 +10,6 @@ import re
 from typing import Iterable, Mapping
 
 from .enums import (
-    NAMABLE_ROLES,
     PROFESSIONAL_ROLES,
     DivergenceKind,
     IssueStatus,
@@ -83,7 +82,7 @@ def citation_problem(
 # --------------------------------------------------------------------- 议题
 
 
-def validate_agenda(agenda: Agenda) -> tuple[str, ...]:
+def validate_agenda(agenda: Agenda, specialists: tuple[Role, ...] = PROFESSIONAL_ROLES) -> tuple[str, ...]:
     problems: list[str] = []
     if not agenda.summary.strip():
         problems.append("议题摘要不能为空")
@@ -111,7 +110,7 @@ def validate_agenda(agenda: Agenda) -> tuple[str, ...]:
             problems.append(f"{prefix}：必须指定必需发言者")
         if not set(item.required_roles) <= set(item.role_scope):
             problems.append(f"{prefix}：必需发言者必须落在点名范围内")
-        if not set(item.role_scope) <= set(PROFESSIONAL_ROLES):
+        if not set(item.role_scope) <= set(specialists):
             problems.append(f"{prefix}：点名范围只能是专业角色")
         for assumption in item.assumptions:
             if not all(
@@ -142,7 +141,7 @@ def validate_assignments(
     if not assignments:
         return (ReasonCode.INVALID_ASSIGNMENT, "点名回应至少需要一个目标角色")
     for role, issue_ids in assignments.items():
-        if role not in NAMABLE_ROLES:
+        if role not in session.callable_roles():
             return (
                 ReasonCode.INVALID_TARGET_ROLE,
                 f"{role.value} 不在可点名角色范围",

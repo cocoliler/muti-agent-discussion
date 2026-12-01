@@ -10,6 +10,9 @@ from typing import Callable, Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from backend.initial_drafts.generation import InitialDraftOutput
+from backend.initial_drafts.validation import GateFinding
+
 from .contracts import ReviewOutput, RoleRequest, RoleRuleError, build_messages, output_model, validate_output
 from .prompt_builder import retry_messages
 from .provider import Completion, ProviderError
@@ -72,6 +75,7 @@ class RoleResult(BaseModel):
     output: dict | None = None
     error: str | None = None
     attempts: list[Attempt]
+    initial_draft_warnings: tuple[GateFinding, ...] = ()
 
 
 class RoleRunner:
@@ -111,7 +115,7 @@ class RoleRunner:
         snapshot = json.dumps(request.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
         digest = hashlib.sha256(snapshot.encode()).hexdigest()
         task_id = request.logical_task_id
-        result = RoleResult(logical_task_id=task_id, session_id=self.session_id, role=request.role,
+        result = RoleResult(logical_task_id=task_id, session_id=self.session_id, role=request.actor,
                             input_version=request.input_version, snapshot_ref=digest,
                             mode=self.mode, model=getattr(self.provider, "model", None), attempts=[])
         previous = self._completed.get(task_id)
@@ -162,6 +166,8 @@ class RoleRunner:
                             request.kind == "agenda" and number == self.MAX_ATTEMPTS
                         ))
                         result.output = output.model_dump(mode="json")
+                        if isinstance(output, InitialDraftOutput):
+                            result.initial_draft_warnings = output._status_warnings
                     except ValidationError as exc:
                         error = "invalid_output"
                         diagnostic = _validation_diagnostic(request, exc)
@@ -176,6 +182,10 @@ class RoleRunner:
                     error, retryable = "timeout", True
                 except ProviderError as exc:
                     error, retryable, usage = exc.code, exc.retryable, exc.usage
+                    if error == "output_truncated" and request.initial_task:
+                        diagnostic = "initial_outline exceeded the output token budget"
+                        validation_diagnostic = diagnostic
+                        retryable = self.calls_used < self.call_limit
                 except asyncio.CancelledError:
                     error = "cancelled"
                     raise

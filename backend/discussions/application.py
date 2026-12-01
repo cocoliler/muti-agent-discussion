@@ -25,7 +25,7 @@ from backend.initial_drafts.collaboration import revise_working_draft
 from backend.initial_drafts.generation import outline_preview
 
 from .codec import CodecError, decode, encode
-from . import directed
+from . import directed, team_catalog
 from .errors import ApiError, decision_error_code, decision_status
 from .repository import IdempotencyRecorded, DiscussionRepository, NotFound, ReviewIdentityConflict, VersionConflict, utcnow
 from .schemas import UserInteraction
@@ -82,6 +82,7 @@ class DiscussionService:
         project_id: str,
         idea: str,
         *,
+        team_revision_id: str | None = None,
         idempotency_key: str | None = None,
         request_hash: str = "",
         scope: str = "",
@@ -99,6 +100,11 @@ class DiscussionService:
             project_id=project_id,
             idea=idea,
         )
+        if team_revision_id:
+            with self.repo.connect() as conn:
+                session.team_snapshot = team_catalog.load_team(conn, project_id, team_revision_id)
+        elif hasattr(session, "team_snapshot"):
+            session.team_snapshot = team_catalog.default_team()
         session.max_directed_rounds = _configured_limit(
             "DISCUSSION_MAX_DIRECTED_ROUNDS", getattr(session, "max_directed_rounds", None) or MAX_DIRECTED_ROUNDS
         )
@@ -396,20 +402,22 @@ class DiscussionService:
                             payload={"interaction_id": key, "request": interaction}, **common)
         if any((interaction.issue_id, interaction.draft_item_id, interaction.base_revision, interaction.options)):
             raise ApiError("VALIDATION_FAILED", "请选择专项任务类型来关联设计对象或比较方案", status=422)
+        target = interaction.target_agent_id or interaction.target_role
         if interaction.interaction_type == "requirement_change":
-            if any((interaction.target_role, interaction.target_topic_id, interaction.target_draft_id)):
+            if any((target, interaction.target_topic_id, interaction.target_draft_id)):
                 raise ApiError("VALIDATION_FAILED", "需求变更应用于整个输入版本，只支持引用一条讨论消息", status=422)
             return self.post_message(session_id, text=content, reply_to_seq=interaction.target_message_seq,
                                      substantive=True, input_version=interaction.expected_input_version,
                                      interaction_id=key, change_scope=interaction.change_scope or "global", **common)
         question = interaction.interaction_type == "question"
-        if interaction.change_scope or (question and interaction.target_role is not None):
+        if interaction.change_scope or (question and target is not None):
             raise ApiError("VALIDATION_FAILED", "范围仅用于修改需求，指定角色请使用专业分析", status=422)
-        if not question and not interaction.target_role:
+        if not question and not target:
             raise ApiError("VALIDATION_FAILED", "请选择专业角色", status=422)
         return self.act(
             session_id, action="request_analysis", expected_input_version=interaction.expected_input_version,
-            payload={"role": interaction.target_role or "product", "focus": content,
+            payload={"role": interaction.target_role or "product", "target_agent_id": interaction.target_agent_id,
+                     "focus": content,
                      "reply_to_seq": interaction.target_message_seq, "topic_id": interaction.target_topic_id,
                      "draft_id": interaction.target_draft_id, "interaction_id": key, "question": question},
             **common,
@@ -622,10 +630,18 @@ class DiscussionService:
                 raise ApiError("VALIDATION_FAILED", str(exc), status=422) from exc
 
         def request_analysis():
-            try:
-                role = Role(payload.get("role"))
-            except (ValueError, TypeError) as exc:
-                raise ApiError("VALIDATION_FAILED", "未知的分析角色", status=422) from exc
+            target = payload.get("target_agent_id") or payload.get("role")
+            if typed_interaction and payload.get("question"):
+                # 普通追问的回复者由引擎根据引用消息选择。
+                role = Role.PRODUCT
+            elif payload.get("target_agent_id"):
+                role = session.resolve_member(target)
+                if not role or role.value != target:
+                    raise ApiError("VALIDATION_FAILED", "请选择当前会话的成员", status=422)
+            else:
+                role = session.resolve_member(target, by_template=not str(target).startswith("agent_"))
+                if role is None:
+                    raise ApiError("VALIDATION_FAILED", "该职责没有唯一成员，请选择具体专家", status=422)
             focus = payload.get("focus")
             reply = payload.get("reply_to_seq")
             if not isinstance(focus, str) or not 0 < len(focus.strip()) <= 8000:
@@ -941,6 +957,7 @@ class DiscussionService:
             "superseded_answer_seqs": [message.replaces_answer_seq for message in session.messages
                                        if getattr(message, "replaces_answer_seq", None) is not None],
             "participants": participants,
+            "team_snapshot": getattr(session, "team_snapshot", None),
             "usage": self._usage(attempts),
             "pending_tasks": [self._task_view(task) for task in getattr(session, "tasks", {}).values()],
             "directed_tasks": directed_tasks,

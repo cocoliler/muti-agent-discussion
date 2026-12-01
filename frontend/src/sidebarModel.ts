@@ -31,6 +31,10 @@ const waiting = new Set(['pending', 'queued']);
 export function agentTeam(session: Session) {
   const members = new Map(session.participants.filter((person) => person.role !== 'user').map((person) =>
     [person.role, { ...person, directed: undefined as DirectedTask | undefined }]));
+  for (const member of session.team_snapshot?.members ?? []) {
+    const role = member.instance_id;
+    if (!members.has(role)) members.set(role, { role, status: 'idle', attempt_no: null, directed: undefined });
+  }
   const byRole = new Map<string, DirectedTask[]>();
   for (const task of session.directed_tasks ?? []) {
     if (task.input_version !== session.input_version) continue;
@@ -53,6 +57,7 @@ export function agentTeam(session: Session) {
 }
 
 export const teamStatuses: Record<string, { label: string; icon: 'clock' | 'progress' | 'check' | 'alert' | 'minus' | 'pause' }> = {
+  idle: { label: '待参与', icon: 'pause' },
   queued: { label: '等待中', icon: 'clock' }, pending: { label: '等待中', icon: 'clock' },
   running: { label: '运行中', icon: 'progress' }, canceling: { label: '正在取消', icon: 'progress' },
   done: { label: '已发言', icon: 'check' }, succeeded: { label: '已完成', icon: 'check' },

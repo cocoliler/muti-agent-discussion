@@ -4,12 +4,12 @@ from datetime import datetime, timezone
 import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from .contracts import ClarificationQuestion, DraftModel, HardConstraint, Identifier, Sources, Text, WorkingDraft, WorkingDraftContent, working_draft_id
 from .policy import DraftPolicy
 from .template import DraftTemplate
-from .validation import EvidenceContext, InitialDraftQualityGate
+from .validation import EvidenceContext, GateFinding, InitialDraftQualityGate
 
 
 class InitialDraftTask(DraftModel):
@@ -29,6 +29,7 @@ class ClarificationResolution(DraftModel):
 
 
 class InitialDraftOutput(DraftModel):
+    _status_warnings: tuple[GateFinding, ...] = PrivateAttr(default=())
     action: Literal["ASK_USER", "CREATE_OUTLINE"]
     text: Text
     plain_summary: Text | None = None
@@ -75,6 +76,30 @@ def prepare_working_draft(request, output: InitialDraftOutput):
     result = InitialDraftQualityGate().evaluate(draft, context, template=task.template, policy=task.policy,
                                                 asked_ids=task.asked_ids)
     return draft, result
+
+
+def validate_candidate_draft(request, output: InitialDraftOutput):
+    """只纠正服务器质量门发现的无依据确认，保留原内容、引用与其余错误。"""
+    _, report = prepare_working_draft(request, output)
+    missing = [f for f in report.findings if f.rule_id == "evidence.confirmation_required"]
+    if not missing:
+        return output, report
+    raw = output.model_dump(mode="json")
+    warnings = []
+    for finding in missing:
+        # 路径由质量门遍历已解析的领域对象生成。
+        parts = finding.path.strip("/").split("/")
+        entry = raw
+        for part in parts[:-1]:
+            entry = entry[int(part)] if isinstance(entry, list) else entry[part]
+        entry["status"] = "open" if parts[1] == "risks" else "proposed"
+        warnings.append(GateFinding(rule_id="evidence.confirmation_downgraded", path=finding.path,
+                                    severity="warning", message="此项缺少可信确认依据，已保留为待验证内容。",
+                                    suggestion="用户明确确认后，附上对应来源再将此项标为已确认。"))
+    repaired = InitialDraftOutput.model_validate(raw)
+    _, report = prepare_working_draft(request, repaired)
+    repaired._status_warnings = tuple(warnings)
+    return repaired, report
 
 
 def outline_preview(content: WorkingDraftContent) -> dict:

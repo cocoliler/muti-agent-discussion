@@ -23,13 +23,42 @@ def _latest(req, roles):
     return max((m for m in req.messages if m.role in roles), key=lambda m: m.seq, default=None)
 
 
+def _template_ids(req, template):
+    return [p.instance_id for p in req.participants if p.role == template] or [template]
+
+
+def _review_owner(req, template):
+    if not req.allowed_roles:
+        return template
+    preferred = set(_template_ids(req, template))
+    return next((key for key in req.allowed_roles if key in preferred), req.allowed_roles[0])
+
+
+def _apply_profile(req, result):
+    """模拟模式也呈现实例的专业侧重及表达详略，结构化字段由原角色契约生成。"""
+    profile = req.active_profile
+    if not profile:
+        return result
+    text = result["text"]
+    if profile.response_style == "concise":
+        text = text.split("。", 1)[0].rstrip("。") + "。"
+    if req.instance_id and req.instance_id.startswith("agent_"):
+        focus = "、".join(profile.focus[:2] or profile.capabilities[:2]) or profile.goal
+        if focus:
+            text = f"{profile.name}关注「{focus}」。{text}"
+    if profile.response_style == "detailed":
+        refs = "、".join(f"#{seq}" for seq in result.get("source_seqs", ()))
+        text += f" 本次依据来自消息 {refs}。" if refs else " 本次建议仍需通过用户输入或实际验证补充依据。"
+    return {**result, "text": text}
+
+
 def _sources(message):
     return [message.seq] if message else []
 
 
 def _scoring(req):
     """权衡分歧的模拟评分：固定两个方案，让流程可以离线跑通。"""
-    message = _latest(req, {"critic", "scribe", "product"}) or _latest(req, {"user"})
+    message = _latest(req, {"critic", "scribe", *_template_ids(req, "product")}) or _latest(req, {"user"})
     topic = (req.topic or "").strip() or _goal(req)
     options = [
         {"option_id": "A", "title": f"方案 A：{topic[:60]}",
@@ -41,6 +70,20 @@ def _scoring(req):
                 topic_id=req.topic_id, target_roles=[], issue_ids=[], questions=[],
                 source_seqs=_sources(message),
                 scorecard={"options": options, "rationale": "优先保证用户价值，同时控制成本与风险。"})
+
+
+def _agenda_targets(req):
+    # 小团队照常覆盖。大团队优先点名与需求直接相关的专长，匹配分数相同则保留名册顺序。
+    if len(req.allowed_roles) <= 4 or not req.participants:
+        return list(req.allowed_roles)
+    topic = f"{req.user_input} {req.topic or ''}".casefold()
+    scores = {
+        p.instance_id: sum(tag.casefold() in topic for tag in set((*p.capabilities, *p.focus)) if tag)
+        for p in req.participants
+    }
+    ranked = sorted(req.allowed_roles, key=lambda key: -scores.get(key, 0))
+    matched = [key for key in ranked if scores.get(key, 0)]
+    return (matched or ranked)[:4]
 
 
 def _host(req):
@@ -66,7 +109,7 @@ def _host(req):
         action = "SUBMIT_REVIEW"
         reason = f"候选稿 v{req.draft.revision} 已形成，请独立评审核查。"
     elif req.allowed_roles:
-        action, targets = "DISCUSS", list(req.allowed_roles)
+        action, targets = "DISCUSS", _agenda_targets(req)
         reason = "请围绕首版用户、操作和验收条件发言。"
     else:
         action, questions = "ASK_USER", [f"谁能确认「{goal}」的首版范围？"]
@@ -169,7 +212,7 @@ def _specialist(req):
     text, basis = ADVICE[req.role].format(goal), "assumption"
     if req.role == "market" and re.search(r"内部工具|内部使用|internal tool", req.user_input, re.I):
         text, basis = f"「{goal}」面向内部使用，本轮不讨论外部定价；可通过试用记录比较完成时间。", "not_applicable"
-    directed = [i for i in req.issues if i.owner_role == req.role] if req.kind == "response" else []
+    directed = [i for i in req.issues if i.owner_role == req.actor] if req.kind == "response" else []
     if directed:
         text += " 本轮验证：" + "；".join(f"{i.issue_id}（{i.target_item}）：{i.closure_condition}" for i in directed)
     elif message and message.role == "critic":
@@ -223,7 +266,7 @@ def _new_draft(req):
     source = max((m for m in req.messages if m.role == "user" and goal in m.text),
                  key=lambda m: m.seq, default=None)
     if source is None:
-        source = _latest(req, {"product"}) or _latest(req, {"user"})
+        source = _latest(req, _template_ids(req, "product")) or _latest(req, {"user"})
         if source:
             goal = source.text[:120]
     if not source:
@@ -389,20 +432,20 @@ def _review(req):
             if not any(f["issue_id"] == source_id for f in findings):
                 findings.append(dict(issue_id=source_id, severity="blocking", target_item=target,
                                      description=f"{target} 与所引消息没有可识别的共同用语，需要确认依据。",
-                                     owner_role="designer", closure_condition="补充与条目内容对应的来源消息。",
+                                     owner_role=_review_owner(req, "designer"), closure_condition="补充与条目内容对应的来源消息。",
                                      source_seqs=source_refs, status="open"))
         issue_id = f"AC-{target}"
         if _has_observation(item["acceptance_criteria"]) or any(f["issue_id"] == issue_id for f in findings):
             continue
         findings.append(dict(issue_id=issue_id, severity="blocking", target_item=target,
                              description=f"{target} 的验收条件没有同时写明测试输入和可观察结果。",
-                             owner_role="product", closure_condition=_criterion(item),
+                             owner_role=_review_owner(req, "product"), closure_condition=_criterion(item),
                              source_seqs=draft.source_map[target], status="open"))
     if draft.content["target_users"] == ["目标用户待确认"]:
         questions.append(f"首版「{draft.content['product_name']}」由谁使用？")
         if not any(f["target_item"] == "target_users" and f["status"] == "open" for f in findings):
             findings.append(dict(issue_id="AUDIENCE", severity="blocking", target_item="target_users",
-                                 description="草稿中的使用者仍待确认。", owner_role="designer",
+                                 description="草稿中的使用者仍待确认。", owner_role=_review_owner(req, "designer"),
                                  closure_condition="由用户明确首版使用者并写入 target_users。",
                                  source_seqs=refs, status="open"))
     blocking = any(f["status"] == "open" and f["severity"] == "blocking" for f in findings)
@@ -422,9 +465,10 @@ class SimulationProvider:
                 text = f"当前可核对的依据为「{evidence.text[:240]}」。其余细节需结合约束进一步验证。"
             else:
                 text = "当前提供的资料不足以确定结论。"
-            return Completion(json.dumps({"text": text, "source_seqs": [evidence.seq] if evidence else []},
-                                         ensure_ascii=False), usage={"total_tokens": 0})
-        if request.kind == "initial_outline":
-            return Completion(json.dumps(_initial_working_draft(request), ensure_ascii=False), usage={"total_tokens": 0})
-        handler = {"host": _host, "critic": _critic, "scribe": _scribe, "reviewer": _review}.get(request.role, _specialist)
-        return Completion(json.dumps(handler(request), ensure_ascii=False), usage={"total_tokens": 0})
+            result = {"text": text, "source_seqs": [evidence.seq] if evidence else []}
+        elif request.kind == "initial_outline":
+            result = _initial_working_draft(request)
+        else:
+            handlers = {"host": _host, "critic": _critic, "scribe": _scribe, "reviewer": _review}
+            result = handlers.get(request.role, _specialist)(request)
+        return Completion(json.dumps(_apply_profile(request, result), ensure_ascii=False), usage={"total_tokens": 0})

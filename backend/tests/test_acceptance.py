@@ -37,6 +37,12 @@ SESSION_ID = str(uuid.uuid4())
 PROJECT_ID = str(uuid.uuid4())
 
 EXPECTED_ROUTES = {
+    ("GET", "/api/v1/projects/{project_id}/agent-profiles"),
+    ("POST", "/api/v1/projects/{project_id}/agent-profiles"),
+    ("PUT", "/api/v1/projects/{project_id}/agent-profiles/{definition_id}"),
+    ("GET", "/api/v1/projects/{project_id}/agent-profiles/{definition_id}/revisions"),
+    ("GET", "/api/v1/projects/{project_id}/teams"),
+    ("POST", "/api/v1/projects/{project_id}/teams"),
     ("POST", "/api/v1/projects/{project_id}/discussions"),
     ("GET", "/api/v1/discussions"),
     ("GET", "/api/v1/discussions/{session_id}"),

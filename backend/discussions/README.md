@@ -96,6 +96,24 @@ python -m unittest discover -s backend/tests -v
 | `test_service.py` | 协调服务：幂等 → 读状态 → 调引擎 → 单事务落库 |
 | `test_engine_contract.py` | 引擎行为前提：`last_seq` 从 1 起、枚举小写、创建会话进入待开题状态 |
 
+## 角色与团队
+
+下列路径相对于 `/api/v1/projects/{project_id}`。项目 ID 为 UUID。写操作携带 UUID 格式的 `Idempotency-Key`。同一路径重复提交相同请求可回读原结果，复用键提交不同内容返回 409。
+
+| 方法及路径 | 用途 |
+| --- | --- |
+| GET /agent-profiles | 列出三份内置模板及项目角色的最新修订 |
+| POST /agent-profiles | 创建专业角色，复制时提交源配置字段并填写新名称 |
+| PUT /agent-profiles/{definition_id} | 提交完整配置及 `expected_revision`，产生新修订。停用使用 `enabled=false` |
+| GET /agent-profiles/{definition_id}/revisions | 按新到旧读取每版配置 |
+| GET /teams | 列出本项目各团队的最新版本 |
+| POST /teams | 提交名称和成员引用。更新时附 `team_id`、`expected_revision` |
+| POST /discussions | 提交 `idea` 和可选的 `team_revision_id`，返回冻结的 `team_snapshot` |
+
+建角色的最小请求为 `{"role":"architect","name":"权限专家","capabilities":["越权","权限"]}`。可填写 `description`、`goal`、`focus`、`boundaries`、`custom_instructions` 和 `response_style`。专业模板支持 `product`、`architect`、`designer`。团队成员引用形如 `{"definition_id":"architect","profile_revision":1}`；项目专家使用角色创建响应里的定义 ID。系统角色的 `system_styles` 可分别设为 `concise`、`standard` 或 `detailed`。
+
+新会话保存精确的角色修订、显示名、能力和成员实例。定向交互通过 `target_agent_id` 传入快照中的 `instance_id`；旧客户端传入职业 `target_role` 时，当前团队必须能唯一定位该成员。项目间不共享配置。角色与团队采用追加修订和期望版本校验；过期编辑返回 409，已冻结会话可以在成员停用后继续运行。
+
 ## 消息读取约定
 
 SSE 事件提示会话已更新，客户端随后重读会话快照并按 `seq` 增量分页，断连时使用轮询。消息可包含 `plain_summary`、澄清问题与回答、`replaces_answer_seq`、验证说明以及整合字段。正文、来源序号和问题状态在三种阅读模式中共用；界面的折叠、中文标签和引用跳转属于[前端展示](../../frontend/README.md)。

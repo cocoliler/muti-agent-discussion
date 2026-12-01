@@ -186,7 +186,10 @@ class DiscussionAgentExecutionTest(unittest.TestCase):
                 self.assertEqual(len(prompts), 3)
                 for prompt in prompts[1:]:
                     self.assertEqual(prompt[:2], prompts[0])
-                    self.assertEqual(json.loads(prompt[-1]["content"]), {"previous_validation_error": diagnostic})
+                    feedback = json.loads(prompt[-1]["content"])
+                    self.assertEqual(feedback["previous_validation_error"], diagnostic)
+                    snapshot = json.loads(prompt[1]["content"])
+                    self.assertEqual(feedback["visible_message_seqs"], [m["seq"] for m in snapshot["messages"]])
                 attempts = [r for r in service.repo.list_attempts(session_id) if r["task_kind"] == "integration"]
                 self.assertEqual([a["status"] for a in attempts], ["FAILED", "FAILED", "SUCCEEDED"])
 
